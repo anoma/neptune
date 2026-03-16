@@ -29,15 +29,15 @@ impl<A: Arity<Fr>> BenchCircuit<'_, A> {
     ) {
         for _ in 0..self.n {
             if self.circuit_type.is_some() {
-                poseidon_hash_circuit(
-                    &mut cs.namespace(|| "{i}"),
+                cs.namespace(|| "{i}", |ns| poseidon_hash_circuit(
+                    ns,
                     *self.circuit_type.unwrap(),
                     data.to_vec(),
                     constants,
-                )
+                ))
                 .expect("poseidon hashing failed");
             } else {
-                poseidon_hash_allocated(&mut cs.namespace(|| "{i}"), data.to_vec(), constants)
+                cs.namespace(|| "{i}", |ns| poseidon_hash_allocated(ns, data.to_vec(), constants))
                     .expect("poseidon hashing failed");
             };
         }
@@ -52,7 +52,7 @@ impl<A: Arity<Fr>> BenchCircuit<'_, A> {
             .map(|i| {
                 let fr = Fr::random(&mut rng);
                 fr_data[i] = fr;
-                AllocatedNum::alloc_infallible(cs.namespace(|| format!("data {}", i)), || fr)
+                cs.namespace(|| format!("data {}", i), |ns| AllocatedNum::alloc_infallible(ns, || fr))
             })
             .collect::<Vec<_>>();
         data

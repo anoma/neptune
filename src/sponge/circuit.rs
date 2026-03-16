@@ -145,8 +145,8 @@ impl<'a, F: PrimeField, A: Arity<F>, CS: 'a + ConstraintSystem<F>> SpongeTrait<'
                 *elt = Elt::num_from_fr::<CS>(*scalar);
             }
         } else {
-            self.state
-                .hash(&mut ns.namespace(|| format!("permutation {}", self.permutation_count)))?;
+            ns.namespace(|| format!("permutation {}", self.permutation_count), |mut ns| self.state
+                .hash(&mut ns))?;
         };
 
         Ok(())
@@ -277,7 +277,7 @@ mod tests {
 
         let mut circuit = SpongeCircuit::new_with_constants(&c, Mode::Simplex);
         let mut cs = TestConstraintSystem::<F>::new();
-        let mut ns = cs.namespace(|| "ns");
+        cs.namespace(|| "ns", |mut ns| {
 
         let mut sponge = Sponge::new_with_constants(&c, Mode::Simplex);
         let acc = &mut ();
@@ -332,7 +332,8 @@ mod tests {
         }
 
         assert_eq!(n, elements.len());
-        assert_eq!(n, allocated_result.len());
+            assert_eq!(n, allocated_result.len());
+        });
     }
 
     #[test]
@@ -385,7 +386,7 @@ mod tests {
 
         let mut circuit = SpongeCircuit::new_with_constants(&c, Mode::Duplex);
         let mut cs = TestConstraintSystem::<F>::new();
-        let mut ns = cs.namespace(|| "ns");
+        cs.namespace(|| "ns", |mut ns| {
 
         let mut sponge = Sponge::new_with_constants(&c, Mode::Duplex);
         let acc = &mut ();
@@ -437,7 +438,8 @@ mod tests {
             assert_eq!(*a, b.unwrap().val().unwrap());
         }
 
-        (output, signature)
+            (output, signature)
+        })
     }
 
     #[test]
@@ -458,10 +460,10 @@ mod tests {
             let mut sponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
             let mut wsponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
 
-            let mut ns = cs.namespace(|| "ns");
+            cs.namespace(|| "ns", |mut ns| {
             let acc = &mut ns;
 
-            let mut wns = wcs.namespace(|| "ns");
+            wcs.namespace(|| "ns", |mut wns| {
             let wacc = &mut wns;
 
             sponge.start(parameter.clone(), None, acc);
@@ -524,7 +526,9 @@ mod tests {
             let woutput_scalars = woutput.iter().map(|x| x.val()).collect::<Vec<_>>();
             assert_eq!(output_scalars, woutput_scalars);
 
-            output
+                output
+            })
+            })
         };
         let cs_aux = cs.scalar_aux();
         let wcs_aux = wcs.aux_assignment();
@@ -583,7 +587,7 @@ mod tests {
             let p = Sponge::<Fr, typenum::U5>::api_constants(Strength::Standard);
             let mut sponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
             let mut cs = TestConstraintSystem::<Fr>::new();
-            let mut ns = cs.namespace(|| "ns");
+            cs.namespace(|| "ns", |mut ns| {
             let acc = &mut ns;
 
             sponge.start(parameter, None, acc);
@@ -605,7 +609,8 @@ mod tests {
                 acc,
             );
 
-            let _ = SpongeAPI::squeeze(&mut sponge, 3, acc);
+                let _ = SpongeAPI::squeeze(&mut sponge, 3, acc);
+            });
         }
     }
 
@@ -638,7 +643,7 @@ mod tests {
             let p = Sponge::<Fr, typenum::U5>::api_constants(Strength::Standard);
             let mut sponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
             let mut cs = TestConstraintSystem::<Fr>::new();
-            let mut ns = cs.namespace(|| "ns");
+            cs.namespace(|| "ns", |mut ns| {
             let acc = &mut ns;
 
             let elts: Vec<_> =
@@ -656,7 +661,8 @@ mod tests {
 
             assert_eq!(expected_permutations, sponge.permutation_count);
 
-            output
+                output
+            });
         };
 
         let non_circuit_output = {
@@ -693,13 +699,13 @@ mod tests {
             use crate::sponge::api::SpongeAPI;
 
             let mut sponge = SpongeCircuit::<F, A, _>::new_with_constants(&self.p, Mode::Simplex);
-            let mut ns = cs.namespace(|| "ns");
+            cs.namespace(|| "ns", |mut ns| {
 
-            let a1 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a1"), || F::from(1));
-            let a2 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a2"), || F::from(2));
-            let a3 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a3"), || F::from(3));
-            let a4 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a4"), || F::from(4));
-            let a5 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a5"), || F::from(4));
+            let a1 = ns.namespace(|| "a1", |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(1)));
+            let a2 = ns.namespace(|| "a2", |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(2)));
+            let a3 = ns.namespace(|| "a3", |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(3)));
+            let a4 = ns.namespace(|| "a4", |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(4)));
+            let a5 = ns.namespace(|| "a5", |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(4)));
 
             let acc = &mut ns;
 
@@ -724,7 +730,8 @@ mod tests {
 
             sponge.finish(acc).unwrap();
 
-            Ok(())
+                Ok(())
+            })
         }
     }
 
