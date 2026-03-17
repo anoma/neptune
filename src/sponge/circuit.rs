@@ -145,8 +145,10 @@ impl<'a, F: PrimeField, A: Arity<F>, CS: 'a + ConstraintSystem<F>> SpongeTrait<'
                 *elt = Elt::num_from_fr::<CS>(*scalar);
             }
         } else {
-            self.state
-                .hash(&mut ns.namespace(|| format!("permutation {}", self.permutation_count)))?;
+            ns.namespace(
+                || format!("permutation {}", self.permutation_count),
+                |mut ns| self.state.hash(&mut ns),
+            )?;
         };
 
         Ok(())
@@ -277,62 +279,68 @@ mod tests {
 
         let mut circuit = SpongeCircuit::new_with_constants(&c, Mode::Simplex);
         let mut cs = TestConstraintSystem::<F>::new();
-        let mut ns = cs.namespace(|| "ns");
+        cs.namespace(
+            || "ns",
+            |mut ns| {
+                let mut sponge = Sponge::new_with_constants(&c, Mode::Simplex);
+                let acc = &mut ();
 
-        let mut sponge = Sponge::new_with_constants(&c, Mode::Simplex);
-        let acc = &mut ();
+                let mut elements = Vec::with_capacity(n);
+                let mut allocated_elements = Vec::with_capacity(n);
 
-        let mut elements = Vec::with_capacity(n);
-        let mut allocated_elements = Vec::with_capacity(n);
-
-        for i in 0..n {
-            let element = F::random(&mut *rng);
-            elements.push(element);
-            allocated_elements.push(Elt::Allocated(
-                AllocatedNum::alloc(&mut ns.namespace(|| format!("elt{}", i)), || Ok(element))
-                    .unwrap(),
-            ));
-        }
-
-        sponge.absorb_elements(elements.as_slice(), acc).unwrap();
-        circuit
-            .absorb_elements(allocated_elements.as_slice(), &mut ns)
-            .unwrap();
-
-        let result = sponge.squeeze_elements(n, acc);
-        let allocated_result = circuit.squeeze_elements(n, &mut ns);
-
-        let root_cs = ns.get_root();
-
-        assert!(root_cs.is_satisfied());
-        assert_eq!(result.len(), allocated_result.len());
-
-        result
-            .iter()
-            .zip(&allocated_result)
-            .all(|(a, b)| *a == b.val().unwrap());
-
-        let permutation_constraints = 288; // For U4.
-        let permutations_per_direction = (n - 1) / A::to_usize();
-        let final_absorption_permutation = 1;
-        let expected_permutations = 2 * permutations_per_direction + final_absorption_permutation;
-        let expected_constraints = permutation_constraints * expected_permutations;
-
-        assert_eq!(expected_permutations, circuit.permutation_count);
-        assert_eq!(expected_constraints, root_cs.num_constraints());
-        // Simple sanity check that results are all non-zero and distinct.
-        for (i, elt) in allocated_result.iter().enumerate() {
-            assert!(elt.val().unwrap() != F::ZERO);
-            // This is expensive (n^2), but it's hard to put field element into a set since we can't hash or compare (except equality).
-            for (j, elt2) in allocated_result.iter().enumerate() {
-                if i != j {
-                    assert!(elt.val() != elt2.val());
+                for i in 0..n {
+                    let element = F::random(&mut *rng);
+                    elements.push(element);
+                    allocated_elements.push(Elt::Allocated(
+                        AllocatedNum::alloc(&mut ns.namespace(|| format!("elt{}", i)), || {
+                            Ok(element)
+                        })
+                        .unwrap(),
+                    ));
                 }
-            }
-        }
 
-        assert_eq!(n, elements.len());
-        assert_eq!(n, allocated_result.len());
+                sponge.absorb_elements(elements.as_slice(), acc).unwrap();
+                circuit
+                    .absorb_elements(allocated_elements.as_slice(), &mut ns)
+                    .unwrap();
+
+                let result = sponge.squeeze_elements(n, acc);
+                let allocated_result = circuit.squeeze_elements(n, &mut ns);
+
+                let root_cs = ns.get_root();
+
+                assert!(root_cs.is_satisfied());
+                assert_eq!(result.len(), allocated_result.len());
+
+                result
+                    .iter()
+                    .zip(&allocated_result)
+                    .all(|(a, b)| *a == b.val().unwrap());
+
+                let permutation_constraints = 288; // For U4.
+                let permutations_per_direction = (n - 1) / A::to_usize();
+                let final_absorption_permutation = 1;
+                let expected_permutations =
+                    2 * permutations_per_direction + final_absorption_permutation;
+                let expected_constraints = permutation_constraints * expected_permutations;
+
+                assert_eq!(expected_permutations, circuit.permutation_count);
+                assert_eq!(expected_constraints, root_cs.num_constraints());
+                // Simple sanity check that results are all non-zero and distinct.
+                for (i, elt) in allocated_result.iter().enumerate() {
+                    assert!(elt.val().unwrap() != F::ZERO);
+                    // This is expensive (n^2), but it's hard to put field element into a set since we can't hash or compare (except equality).
+                    for (j, elt2) in allocated_result.iter().enumerate() {
+                        if i != j {
+                            assert!(elt.val() != elt2.val());
+                        }
+                    }
+                }
+
+                assert_eq!(n, elements.len());
+                assert_eq!(n, allocated_result.len());
+            },
+        );
     }
 
     #[test]
@@ -385,59 +393,62 @@ mod tests {
 
         let mut circuit = SpongeCircuit::new_with_constants(&c, Mode::Duplex);
         let mut cs = TestConstraintSystem::<F>::new();
-        let mut ns = cs.namespace(|| "ns");
+        cs.namespace(
+            || "ns",
+            |mut ns| {
+                let mut sponge = Sponge::new_with_constants(&c, Mode::Duplex);
+                let acc = &mut ();
 
-        let mut sponge = Sponge::new_with_constants(&c, Mode::Duplex);
-        let acc = &mut ();
+                // Reminder: a duplex sponge should encode its length as a prefix.
+                sponge.absorb(&F::from(n as u64), acc).unwrap();
+                circuit
+                    .absorb(
+                        &Elt::Allocated(AllocatedNum::alloc_infallible(&mut ns, || {
+                            F::from(n as u64)
+                        })),
+                        &mut ns,
+                    )
+                    .unwrap();
 
-        // Reminder: a duplex sponge should encode its length as a prefix.
-        sponge.absorb(&F::from(n as u64), acc).unwrap();
-        circuit
-            .absorb(
-                &Elt::Allocated(AllocatedNum::alloc_infallible(&mut ns, || {
-                    F::from(n as u64)
-                })),
-                &mut ns,
-            )
-            .unwrap();
+                let mut output = Vec::with_capacity(n);
+                let mut circuit_output = Vec::with_capacity(n);
 
-        let mut output = Vec::with_capacity(n);
-        let mut circuit_output = Vec::with_capacity(n);
+                let mut signature = Vec::with_capacity(n);
+                let mut i = 0;
 
-        let mut signature = Vec::with_capacity(n);
-        let mut i = 0;
+                while output.len() < n {
+                    let try_to_squeeze: bool = rng.gen();
+                    signature.push(try_to_squeeze);
 
-        while output.len() < n {
-            let try_to_squeeze: bool = rng.gen();
-            signature.push(try_to_squeeze);
+                    if try_to_squeeze {
+                        if let Ok(Some(squeezed)) = sponge.squeeze(acc) {
+                            output.push(squeezed);
 
-            if try_to_squeeze {
-                if let Ok(Some(squeezed)) = sponge.squeeze(acc) {
-                    output.push(squeezed);
-
-                    let x = circuit.squeeze(&mut ns).unwrap();
-                    circuit_output.push(x);
+                            let x = circuit.squeeze(&mut ns).unwrap();
+                            circuit_output.push(x);
+                        }
+                    } else {
+                        let f = F::from(sponge.absorbed() as u64);
+                        sponge.absorb(&f, acc).unwrap();
+                        i += 1;
+                        let elt = Elt::Allocated(AllocatedNum::alloc_infallible(
+                            &mut ns.namespace(|| format!("{}", i)),
+                            || f,
+                        ));
+                        circuit.absorb(&elt, &mut ns).unwrap();
+                    }
                 }
-            } else {
-                let f = F::from(sponge.absorbed() as u64);
-                sponge.absorb(&f, acc).unwrap();
-                i += 1;
-                let elt = Elt::Allocated(AllocatedNum::alloc_infallible(
-                    &mut ns.namespace(|| format!("{}", i)),
-                    || f,
-                ));
-                circuit.absorb(&elt, &mut ns).unwrap();
-            }
-        }
 
-        assert_eq!(n, output.len());
-        assert_eq!(output.len(), circuit_output.len());
+                assert_eq!(n, output.len());
+                assert_eq!(output.len(), circuit_output.len());
 
-        for (a, b) in output.iter().zip(circuit_output) {
-            assert_eq!(*a, b.unwrap().val().unwrap());
-        }
+                for (a, b) in output.iter().zip(circuit_output) {
+                    assert_eq!(*a, b.unwrap().val().unwrap());
+                }
 
-        (output, signature)
+                (output, signature)
+            },
+        )
     }
 
     #[test]
@@ -458,73 +469,82 @@ mod tests {
             let mut sponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
             let mut wsponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
 
-            let mut ns = cs.namespace(|| "ns");
-            let acc = &mut ns;
+            cs.namespace(
+                || "ns",
+                |mut ns| {
+                    let acc = &mut ns;
 
-            let mut wns = wcs.namespace(|| "ns");
-            let wacc = &mut wns;
+                    wcs.namespace(
+                        || "ns",
+                        |mut wns| {
+                            let wacc = &mut wns;
 
-            sponge.start(parameter.clone(), None, acc);
-            wsponge.start(parameter.clone(), None, wacc);
-            sponge.state.debug();
-            wsponge.state.debug();
-            SpongeAPI::absorb(
-                &mut sponge,
-                1,
-                &[Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123))],
-                acc,
-            );
-            SpongeAPI::absorb(
-                &mut wsponge,
-                1,
-                &[Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123))],
-                wacc,
-            );
-            sponge.state.debug();
-            wsponge.state.debug();
+                            sponge.start(parameter.clone(), None, acc);
+                            wsponge.start(parameter.clone(), None, wacc);
+                            sponge.state.debug();
+                            wsponge.state.debug();
+                            SpongeAPI::absorb(
+                                &mut sponge,
+                                1,
+                                &[Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123))],
+                                acc,
+                            );
+                            SpongeAPI::absorb(
+                                &mut wsponge,
+                                1,
+                                &[Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123))],
+                                wacc,
+                            );
+                            sponge.state.debug();
+                            wsponge.state.debug();
 
-            SpongeAPI::absorb(
-                &mut sponge,
-                5,
-                &[
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                ],
-                acc,
-            );
-            SpongeAPI::absorb(
-                &mut wsponge,
-                5,
-                &[
-                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
-                ],
-                wacc,
-            );
-            sponge.state.debug();
-            wsponge.state.debug();
+                            SpongeAPI::absorb(
+                                &mut sponge,
+                                5,
+                                &[
+                                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                                ],
+                                acc,
+                            );
+                            SpongeAPI::absorb(
+                                &mut wsponge,
+                                5,
+                                &[
+                                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
+                                    Elt::num_from_fr::<WitnessCS<Fr>>(Fr::from(123)),
+                                ],
+                                wacc,
+                            );
+                            sponge.state.debug();
+                            wsponge.state.debug();
 
-            dbg!("last squeeze");
-            let output = SpongeAPI::squeeze(&mut sponge, 3, acc);
-            let woutput = SpongeAPI::squeeze(&mut wsponge, 3, wacc);
+                            dbg!("last squeeze");
+                            let output = SpongeAPI::squeeze(&mut sponge, 3, acc);
+                            let woutput = SpongeAPI::squeeze(&mut wsponge, 3, wacc);
 
-            sponge.state.debug();
-            wsponge.state.debug();
+                            sponge.state.debug();
+                            wsponge.state.debug();
 
-            sponge.finish(acc).unwrap();
-            wsponge.finish(wacc).unwrap();
+                            sponge.finish(acc).unwrap();
+                            wsponge.finish(wacc).unwrap();
 
-            let output_scalars = output.iter().map(|x| x.val()).collect::<Vec<_>>();
-            let woutput_scalars = woutput.iter().map(|x| x.val()).collect::<Vec<_>>();
-            assert_eq!(output_scalars, woutput_scalars);
+                            let output_scalars = output.iter().map(|x| x.val()).collect::<Vec<_>>();
+                            let woutput_scalars =
+                                woutput.iter().map(|x| x.val()).collect::<Vec<_>>();
+                            assert_eq!(output_scalars, woutput_scalars);
 
-            output
+                            output
+                        },
+                    )
+                },
+            )
         };
         let cs_aux = cs.scalar_aux();
         let wcs_aux = wcs.aux_assignment();
@@ -583,29 +603,33 @@ mod tests {
             let p = Sponge::<Fr, typenum::U5>::api_constants(Strength::Standard);
             let mut sponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
             let mut cs = TestConstraintSystem::<Fr>::new();
-            let mut ns = cs.namespace(|| "ns");
-            let acc = &mut ns;
+            cs.namespace(
+                || "ns",
+                |mut ns| {
+                    let acc = &mut ns;
 
-            sponge.start(parameter, None, acc);
-            SpongeAPI::absorb(
-                &mut sponge,
-                1,
-                &[Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123))],
-                acc,
-            );
-            SpongeAPI::absorb(
-                &mut sponge,
-                4,
-                &[
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                    Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
-                ],
-                acc,
-            );
+                    sponge.start(parameter, None, acc);
+                    SpongeAPI::absorb(
+                        &mut sponge,
+                        1,
+                        &[Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123))],
+                        acc,
+                    );
+                    SpongeAPI::absorb(
+                        &mut sponge,
+                        4,
+                        &[
+                            Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                            Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                            Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                            Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)),
+                        ],
+                        acc,
+                    );
 
-            let _ = SpongeAPI::squeeze(&mut sponge, 3, acc);
+                    let _ = SpongeAPI::squeeze(&mut sponge, 3, acc);
+                },
+            );
         }
     }
 
@@ -638,25 +662,30 @@ mod tests {
             let p = Sponge::<Fr, typenum::U5>::api_constants(Strength::Standard);
             let mut sponge = SpongeCircuit::new_with_constants(&p, Mode::Simplex);
             let mut cs = TestConstraintSystem::<Fr>::new();
-            let mut ns = cs.namespace(|| "ns");
-            let acc = &mut ns;
+            cs.namespace(
+                || "ns",
+                |mut ns| {
+                    let acc = &mut ns;
 
-            let elts: Vec<_> =
-                std::iter::repeat(Elt::num_from_fr::<TestConstraintSystem<Fr>>(Fr::from(123)))
+                    let elts: Vec<_> = std::iter::repeat(Elt::num_from_fr::<
+                        TestConstraintSystem<Fr>,
+                    >(Fr::from(123)))
                     .take(absorb_count)
                     .collect();
 
-            sponge.start(parameter.clone(), None, acc);
+                    sponge.start(parameter.clone(), None, acc);
 
-            SpongeAPI::absorb(&mut sponge, absorb_count as u32, &elts[..], acc);
+                    SpongeAPI::absorb(&mut sponge, absorb_count as u32, &elts[..], acc);
 
-            let output = SpongeAPI::squeeze(&mut sponge, squeeze_count as u32, acc);
+                    let output = SpongeAPI::squeeze(&mut sponge, squeeze_count as u32, acc);
 
-            sponge.finish(acc).unwrap();
+                    sponge.finish(acc).unwrap();
 
-            assert_eq!(expected_permutations, sponge.permutation_count);
+                    assert_eq!(expected_permutations, sponge.permutation_count);
 
-            output
+                    output
+                },
+            );
         };
 
         let non_circuit_output = {
@@ -693,38 +722,56 @@ mod tests {
             use crate::sponge::api::SpongeAPI;
 
             let mut sponge = SpongeCircuit::<F, A, _>::new_with_constants(&self.p, Mode::Simplex);
-            let mut ns = cs.namespace(|| "ns");
+            cs.namespace(
+                || "ns",
+                |mut ns| {
+                    let a1 = ns.namespace(
+                        || "a1",
+                        |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(1)),
+                    );
+                    let a2 = ns.namespace(
+                        || "a2",
+                        |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(2)),
+                    );
+                    let a3 = ns.namespace(
+                        || "a3",
+                        |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(3)),
+                    );
+                    let a4 = ns.namespace(
+                        || "a4",
+                        |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(4)),
+                    );
+                    let a5 = ns.namespace(
+                        || "a5",
+                        |ns| AllocatedNum::alloc_infallible(&mut ns, || F::from(4)),
+                    );
 
-            let a1 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a1"), || F::from(1));
-            let a2 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a2"), || F::from(2));
-            let a3 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a3"), || F::from(3));
-            let a4 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a4"), || F::from(4));
-            let a5 = AllocatedNum::alloc_infallible(&mut ns.namespace(|| "a5"), || F::from(4));
+                    let acc = &mut ns;
 
-            let acc = &mut ns;
+                    let parameter = IOPattern(vec![SpongeOp::Absorb(5), SpongeOp::Squeeze(1)]);
 
-            let parameter = IOPattern(vec![SpongeOp::Absorb(5), SpongeOp::Squeeze(1)]);
+                    sponge.start(parameter, None, acc);
 
-            sponge.start(parameter, None, acc);
+                    SpongeAPI::absorb(
+                        &mut sponge,
+                        5,
+                        &[
+                            Elt::Allocated(a1),
+                            Elt::Allocated(a2),
+                            Elt::Allocated(a3),
+                            Elt::Allocated(a4),
+                            Elt::Allocated(a5),
+                        ],
+                        acc,
+                    );
 
-            SpongeAPI::absorb(
-                &mut sponge,
-                5,
-                &[
-                    Elt::Allocated(a1),
-                    Elt::Allocated(a2),
-                    Elt::Allocated(a3),
-                    Elt::Allocated(a4),
-                    Elt::Allocated(a5),
-                ],
-                acc,
-            );
+                    let _squeezed = SpongeAPI::squeeze(&mut sponge, 1, acc);
 
-            let _squeezed = SpongeAPI::squeeze(&mut sponge, 1, acc);
+                    sponge.finish(acc).unwrap();
 
-            sponge.finish(acc).unwrap();
-
-            Ok(())
+                    Ok(())
+                },
+            )
         }
     }
 

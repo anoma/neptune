@@ -32,7 +32,10 @@ where
     assert!(cs.is_witness_generator());
     let result = poseidon_hash_witness_into_cs(cs, preimage, constants);
 
-    AllocatedNum::alloc(&mut cs.namespace(|| "result"), || Ok(result))
+    cs.namespace(
+        || "result",
+        |mut ns| AllocatedNum::alloc(&mut ns, || Ok(result)),
+    )
 }
 
 pub fn poseidon_hash_witness_into_cs<Scalar, A, CS>(

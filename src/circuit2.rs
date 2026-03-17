@@ -49,9 +49,14 @@ impl<Scalar: PrimeField> Elt<Scalar> {
         match self {
             Self::Allocated(v) => Ok(v.clone()),
             Self::Num(num) => {
-                let v = AllocatedNum::alloc(cs.namespace(|| "allocate for Elt::Num"), || {
-                    num.get_value().ok_or(SynthesisError::AssignmentMissing)
-                })?;
+                let v = cs.namespace(
+                    || "allocate for Elt::Num",
+                    |ns| {
+                        AllocatedNum::alloc(ns, || {
+                            num.get_value().ok_or(SynthesisError::AssignmentMissing)
+                        })
+                    },
+                )?;
 
                 if enforce {
                     cs.enforce(
@@ -114,11 +119,16 @@ impl<Scalar: PrimeField> Elt<Scalar> {
     ) -> Result<AllocatedNum<Scalar>, SynthesisError> {
         match self {
             Elt::Num(num) => {
-                let allocated = AllocatedNum::alloc(&mut cs.namespace(|| "squared num"), || {
-                    num.get_value()
-                        .ok_or(SynthesisError::AssignmentMissing)
-                        .map(|tmp| tmp * tmp)
-                })?;
+                let allocated = cs.namespace(
+                    || "squared num",
+                    |mut ns| {
+                        AllocatedNum::alloc(&mut ns, || {
+                            num.get_value()
+                                .ok_or(SynthesisError::AssignmentMissing)
+                                .map(|tmp| tmp * tmp)
+                        })
+                    },
+                )?;
                 cs.enforce(
                     || "squaring constraint",
                     |_| num.lc(Scalar::ONE),
@@ -186,28 +196,29 @@ where
         &mut self,
         cs: &mut CS,
     ) -> Result<Elt<Scalar>, SynthesisError> {
-        self.full_round(cs.namespace(|| "first round"), true, false)?;
+        cs.namespace(|| "first round", |ns| self.full_round(ns, true, false))?;
 
         for i in 1..self.constants.full_rounds / 2 {
-            self.full_round(
-                cs.namespace(|| format!("initial full round {i}")),
-                false,
-                false,
+            cs.namespace(
+                || format!("initial full round {i}"),
+                |ns| self.full_round(ns, false, false),
             )?;
         }
 
         for i in 0..self.constants.partial_rounds {
-            self.partial_round(cs.namespace(|| format!("partial round {i}")))?;
+            cs.namespace(|| format!("partial round {i}"), |ns| self.partial_round(ns))?;
         }
 
         for i in 0..(self.constants.full_rounds / 2) - 1 {
-            self.full_round(
-                cs.namespace(|| format!("final full round {i}")),
-                false,
-                false,
+            cs.namespace(
+                || format!("final full round {i}"),
+                |ns| self.full_round(ns, false, false),
             )?;
         }
-        self.full_round(cs.namespace(|| "terminal full round"), false, true)?;
+        cs.namespace(
+            || "terminal full round",
+            |ns| self.full_round(ns, false, true),
+        )?;
 
         let elt = self.elements[1].clone();
         self.reset_offsets();
@@ -295,18 +306,22 @@ where
 
             if first_round {
                 {
-                    self.elements[i] = quintic_s_box_pre_add(
-                        cs.namespace(|| format!("quintic s-box {i}")),
-                        &self.elements[i],
-                        pre_round_key,
-                        post_round_key,
+                    self.elements[i] = cs.namespace(
+                        || format!("quintic s-box {i}"),
+                        |ns| {
+                            quintic_s_box_pre_add(
+                                ns,
+                                &self.elements[i],
+                                pre_round_key,
+                                post_round_key,
+                            )
+                        },
                     )?;
                 }
             } else {
-                self.elements[i] = quintic_s_box(
-                    cs.namespace(|| format!("quintic s-box {i}")),
-                    &self.elements[i],
-                    post_round_key,
+                self.elements[i] = cs.namespace(
+                    || format!("quintic s-box {i}"),
+                    |ns| quintic_s_box(ns, &self.elements[i], post_round_key),
                 )?;
             }
         }
@@ -324,10 +339,9 @@ where
         let round_key = self.constants.compressed_round_constants[self.constants_offset];
         self.constants_offset += 1;
         // Apply the quintic S-Box to the first element.
-        self.elements[0] = quintic_s_box(
-            cs.namespace(|| "solitary quintic s-box"),
-            &self.elements[0],
-            Some(round_key),
+        self.elements[0] = cs.namespace(
+            || "solitary quintic s-box",
+            |ns| quintic_s_box(ns, &self.elements[0], Some(round_key)),
         )?;
 
         // Multiply the elements by the constant MDS matrix
@@ -508,15 +522,11 @@ fn quintic_s_box<CS: ConstraintSystem<Scalar>, Scalar: PrimeField>(
     post_round_key: Option<Scalar>,
 ) -> Result<Elt<Scalar>, SynthesisError> {
     // If round_key was supplied, add it after all exponentiation.
-    let l2 = l.square(cs.namespace(|| "l^2"))?;
-    let l4 = l2.square(cs.namespace(|| "l^4"))?;
-    let l5 = mul_sum(
-        cs.namespace(|| "(l4 * l) + rk)"),
-        &l4,
-        l,
-        None,
-        post_round_key,
-        true,
+    let l2 = cs.namespace(|| "l^2", |ns| l.square(ns))?;
+    let l4 = cs.namespace(|| "l^4", |ns| l2.square(ns))?;
+    let l5 = cs.namespace(
+        || "(l4 * l) + rk)",
+        |ns| mul_sum(ns, &l4, l, None, post_round_key, true),
     );
 
     Ok(Elt::Allocated(l5?))
@@ -531,15 +541,11 @@ fn quintic_s_box_pre_add<CS: ConstraintSystem<Scalar>, Scalar: PrimeField>(
 ) -> Result<Elt<Scalar>, SynthesisError> {
     if let (Some(pre_round_key), Some(post_round_key)) = (pre_round_key, post_round_key) {
         // If round_key was supplied, add it to l before squaring.
-        let l2 = square_sum(cs.namespace(|| "(l+rk)^2"), pre_round_key, l, true)?;
-        let l4 = l2.square(cs.namespace(|| "l^4"))?;
-        let l5 = mul_sum(
-            cs.namespace(|| "l4 * (l + rk)"),
-            &l4,
-            l,
-            Some(pre_round_key),
-            Some(post_round_key),
-            true,
+        let l2 = cs.namespace(|| "(l+rk)^2", |ns| square_sum(ns, pre_round_key, l, true))?;
+        let l4 = cs.namespace(|| "l^4", |ns| l2.square(ns))?;
+        let l5 = cs.namespace(
+            || "l4 * (l + rk)",
+            |ns| mul_sum(ns, &l4, l, Some(pre_round_key), Some(post_round_key), true),
         );
 
         Ok(Elt::Allocated(l5?))
@@ -555,12 +561,17 @@ pub fn square_sum<CS: ConstraintSystem<Scalar>, Scalar: PrimeField>(
     elt: &Elt<Scalar>,
     enforce: bool,
 ) -> Result<AllocatedNum<Scalar>, SynthesisError> {
-    let res = AllocatedNum::alloc(cs.namespace(|| "squared sum"), || {
-        let mut tmp = elt.val().ok_or(SynthesisError::AssignmentMissing)?;
-        tmp.add_assign(&to_add);
-        tmp = tmp.square();
-        Ok(tmp)
-    })?;
+    let res = cs.namespace(
+        || "squared sum",
+        |ns| {
+            AllocatedNum::alloc(ns, || {
+                let mut tmp = elt.val().ok_or(SynthesisError::AssignmentMissing)?;
+                tmp.add_assign(&to_add);
+                tmp = tmp.square();
+                Ok(tmp)
+            })
+        },
+    )?;
 
     if enforce {
         cs.enforce(
@@ -583,18 +594,23 @@ pub fn mul_sum<CS: ConstraintSystem<Scalar>, Scalar: PrimeField>(
     post_add: Option<Scalar>,
     enforce: bool,
 ) -> Result<AllocatedNum<Scalar>, SynthesisError> {
-    let res = AllocatedNum::alloc(cs.namespace(|| "mul_sum"), || {
-        let mut tmp = b.val().ok_or(SynthesisError::AssignmentMissing)?;
-        if let Some(x) = pre_add {
-            tmp.add_assign(&x);
-        }
-        tmp.mul_assign(&a.get_value().ok_or(SynthesisError::AssignmentMissing)?);
-        if let Some(x) = post_add {
-            tmp.add_assign(&x);
-        }
+    let res = cs.namespace(
+        || "mul_sum",
+        |ns| {
+            AllocatedNum::alloc(ns, || {
+                let mut tmp = b.val().ok_or(SynthesisError::AssignmentMissing)?;
+                if let Some(x) = pre_add {
+                    tmp.add_assign(&x);
+                }
+                tmp.mul_assign(&a.get_value().ok_or(SynthesisError::AssignmentMissing)?);
+                if let Some(x) = post_add {
+                    tmp.add_assign(&x);
+                }
 
-        Ok(tmp)
-    })?;
+                Ok(tmp)
+            })
+        },
+    )?;
 
     if enforce {
         if let Some(x) = post_add {
